@@ -313,6 +313,7 @@ async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         else:
             if isinstance(result, WelfareError):
                 reason = str(result)
+                log.warning("token for %s failed: %s", member.name, reason)
             else:
                 log.error("token for %s failed", member.name, exc_info=result)
                 reason = "unexpected error (see bot logs)"
@@ -390,6 +391,7 @@ async def register_secret(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         result = await _fetch(member, _cfg(context))
         await status.edit_text(f"✅ Login works. Test token: {result.number}\nYou can use /token in the group now.")
     except WelfareError as exc:
+        log.warning("test login for %s failed: %s", member.name, exc)
         await status.edit_text(f"Saved, but the test login failed: {exc}\nFix it by running /register again.")
     except Exception:
         log.exception("test login failed")

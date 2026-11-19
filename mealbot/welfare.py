@@ -231,6 +231,27 @@ class _DebugDump:
         log.info("debug: saved %s", path)
 
 
+def _describe_page(resp: httpx.Response, soup: BeautifulSoup) -> str:
+    """A log-safe summary of a page: structure and visible headings, never field values."""
+    parts = [f"{resp.status_code} {resp.url.host}{resp.url.path}"]
+    if soup.title:
+        parts.append(f"title={soup.title.get_text(' ', strip=True)[:100]!r}")
+    headings = [" ".join(h.get_text(" ", strip=True).split())[:100] for h in soup.find_all(["h1", "h2", "h3", "legend", "label"])]
+    if headings := [h for h in headings if h][:12]:
+        parts.append(f"headings={headings}")
+    if error := _page_error(soup):
+        parts.append(f"messages={error!r}")
+    for i, form in enumerate(soup.find_all("form")):
+        fields = [
+            f"{el.get('name') or el.get('id') or '?'}:{_input_type(el) if el.name != 'select' else 'select'}"
+            for el in form.find_all(["input", "select", "textarea", "button"])
+            if el.get("name") or el.get("id")
+        ]
+        action = urlparse(urljoin(str(resp.url), form.get("action") or "")).path
+        parts.append(f"form{i}({form.get('method', 'get')} {action}): {fields[:25]}")
+    return " | ".join(parts)
+
+
 def _on_welfare(resp: httpx.Response) -> bool:
     return resp.url.host == "login.360welfare.it"
 
@@ -260,9 +281,16 @@ async def _login(client: httpx.AsyncClient, codice: str, password: str, secret: 
         if kind == "unknown":
             if _on_welfare(resp) and sent_credentials:
                 return  # back on 360 Welfare but not on the dashboard; try the token call anyway
+            stage = "after the code" if sent_otp else "after the password" if sent_credentials else "before the password"
+            log.warning(
+                "unexpected login page %s (step %d): %s",
+                stage, step, _describe_page(resp, soup),
+            )
+            title = soup.title.get_text(" ", strip=True)[:80] if soup.title else ""
             raise LoginError(
-                f"Unexpected page during login ({resp.url.host}{resp.url.path}). "
-                "Run with DEBUG=1 to save the pages and check data/debug."
+                f"Unexpected page during login {stage} ({resp.url.host}{resp.url.path}"
+                + (f", “{title}”" if title else "")
+                + "). The bot admin can see details in the logs."
             )
 
         assert form is not None
