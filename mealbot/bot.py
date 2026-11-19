@@ -1,10 +1,11 @@
-"""Telegram bot: /token posts your 360 Welfare meal token, /token_all everyone's."""
+"""Telegram bot: /token opens a menu to fetch 360 Welfare meal tokens for chosen members."""
 
 from __future__ import annotations
 
 import asyncio
 import functools
 import logging
+import time
 
 from telegram import (
     BotCommand,
@@ -16,6 +17,7 @@ from telegram import (
     Update,
 )
 from telegram.constants import ChatMemberStatus, ChatType
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
@@ -39,18 +41,17 @@ NAME, CODICE, PASSWORD, SECRET = range(4)
 
 HELP = (
     "🍽 <b>Meal bot</b>\n"
-    "Get your 360 Welfare meal token with /token, or your whole group's with /token_all.\n\n"
+    "Send /token and pick whose 360 Welfare meal tokens you want.\n\n"
     "<b>Getting started</b>\n"
     "1. Join the bot's Telegram group. Everyone in the group can use the bot.\n"
     "2. Send /register here in this private chat. I'll ask for a display name, "
     "your Polimi Codice Persona, password and authenticator secret key. "
     "I delete your password and key messages right away and test the login.\n"
-    "3. Send /token for your own meal token, or /token_all in the group for everyone's.\n\n"
+    "3. Send /token: a menu opens with you selected. Tap names to add or remove people, then tap Get.\n\n"
     "If you leave the group, your saved login is deleted automatically.\n\n"
     "<b>Commands</b>\n"
-    "/token – your own meal token\n"
-    "/token_all – everyone's meal token\n"
-    "/token_all <i>name name…</i> – only those people's tokens, e.g. /token_all mert ayse\n"
+    "/token – choose whose meal tokens to get (you're pre-selected)\n"
+    "/token <i>name name…</i> – open the menu with those people pre-selected\n"
     "/members – who is registered\n"
     "/register – add or update your login (private chat only)\n"
     "/unregister – delete your saved login\n"
@@ -63,19 +64,18 @@ HELP = (
 
 # Shown on the bot's empty chat screen ("What can this bot do?"), max 512 characters.
 DESCRIPTION = (
-    "🍽 Get your 360 Welfare meal token with /token, or your whole group's with /token_all.\n\n"
+    "🍽 Send /token and pick whose 360 Welfare meal tokens you want.\n\n"
     "How to start:\n"
     "1. Join the bot's Telegram group: everyone in it can use the bot.\n"
     "2. Press Start and send /register to save your Polimi login (it's stored encrypted).\n"
-    "3. Send /token for your token, or /token_all in the group for everyone's.\n\n"
+    "3. Send /token, pick people in the menu and tap Get.\n\n"
     "Send /help for all commands."
 )
 # Shown on the bot's profile page and when it's shared, max 120 characters.
-SHORT_DESCRIPTION = "Get your 360 Welfare meal token with /token, or the whole group's with /token_all."
+SHORT_DESCRIPTION = "Send /token and pick whose 360 Welfare meal tokens you want."
 
 PRIVATE_COMMANDS = [
-    BotCommand("token", "Your meal token"),
-    BotCommand("token_all", "Everyone's meal token (add names to pick people)"),
+    BotCommand("token", "Choose whose meal tokens to get"),
     BotCommand("register", "Save or update your Polimi login"),
     BotCommand("members", "Who is registered"),
     BotCommand("unregister", "Delete your saved login"),
@@ -85,8 +85,7 @@ PRIVATE_COMMANDS = [
     BotCommand("cancel", "Cancel registration"),
 ]
 GROUP_COMMANDS = [
-    BotCommand("token", "Your meal token"),
-    BotCommand("token_all", "Everyone's meal token (add names to pick people)"),
+    BotCommand("token", "Choose whose meal tokens to get"),
     BotCommand("members", "Who is registered"),
     BotCommand("whoami", "Show your Telegram user ID"),
     BotCommand("help", "How to use this bot"),
@@ -316,50 +315,117 @@ async def _prune_leavers(context: ContextTypes.DEFAULT_TYPE) -> list[str]:
     return removed
 
 
+MENU_TTL = 300  # seconds a /token menu stays usable
+MENU_KEY = "token_menus"
+
+
+def _menu_markup(menu: dict) -> InlineKeyboardMarkup:
+    names = [
+        InlineKeyboardButton(f"{'✅' if tid in menu['selected'] else '⬜'} {name}", callback_data=f"tm:t:{tid}")
+        for tid, name in menu["members"]
+    ]
+    rows = [names[i : i + 2] for i in range(0, len(names), 2)]
+    rows.append([InlineKeyboardButton("Select all", callback_data="tm:all"), InlineKeyboardButton("Clear", callback_data="tm:none")])
+    count = len(menu["selected"])
+    rows.append([
+        InlineKeyboardButton(f"🍽 Get {count} token{'s' if count != 1 else ''}", callback_data="tm:go"),
+        InlineKeyboardButton("✖ Cancel", callback_data="tm:x"),
+    ])
+    return InlineKeyboardMarkup(rows)
+
+
 @restricted
 @registered
 async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/token: the caller's own meal token."""
-    member = _store(context).get(update.effective_user.id)
-    await _send_tokens(update, context, [member])
+    """/token [names…]: open a menu to pick whose tokens to fetch.
 
-
-@restricted
-@registered
-async def token_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/token_all [names…]: every member's token, or only the named members' tokens."""
+    You are pre-selected; names given after the command (matching the start of a
+    member's name) are pre-selected instead. Only the person who opened the menu can use it.
+    """
     removed = await _prune_leavers(context)
-    everyone = _store(context).all()
     if removed:
-        await update.effective_message.reply_text(
-            "🚪 No longer in the group, saved login deleted: " + ", ".join(removed)
-        )
-    if not everyone:
-        await update.effective_message.reply_text("Nobody is registered yet. DM me /register.")
+        await update.effective_message.reply_text("🚪 No longer in the group, saved login deleted: " + ", ".join(removed))
+    everyone = _store(context).all()
+    me = update.effective_user.id
+
+    queries = [q for q in " ".join(context.args).replace(",", " ").lower().split() if q]
+    if queries:
+        selected = {m.telegram_id for m in everyone if any(m.name.lower().startswith(q) for q in queries)}
+    else:
+        selected = {me}
+
+    menu = {
+        "owner": me,
+        "owner_name": next((m.name for m in everyone if m.telegram_id == me), update.effective_user.first_name),
+        "members": [(m.telegram_id, m.name) for m in everyone],
+        "selected": selected,
+        "created": time.monotonic(),
+    }
+    message = await update.effective_message.reply_text("Whose meal tokens do you want?", reply_markup=_menu_markup(menu))
+    menus = context.chat_data.setdefault(MENU_KEY, {})
+    # forget expired menus in this chat
+    for mid in [mid for mid, m in menus.items() if time.monotonic() - m["created"] > MENU_TTL]:
+        menus.pop(mid, None)
+    menus[message.message_id] = menu
+
+
+async def on_token_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    menus = context.chat_data.get(MENU_KEY, {})
+    menu = menus.get(query.message.message_id) if query.message else None
+
+    if menu is None or time.monotonic() - menu["created"] > MENU_TTL:
+        if query.message:
+            menus.pop(query.message.message_id, None)
+        await query.answer("This menu has expired. Send /token again.", show_alert=True)
+        try:
+            await query.edit_message_text("This menu has expired. Send /token again.")
+        except Exception:
+            pass
+        return
+    if query.from_user.id != menu["owner"]:
+        await query.answer(f"Only {menu['owner_name']} can use this menu. Send /token to open your own.", show_alert=True)
         return
 
-    # "/token_all mert ayse" or "/token_all mert, ayse": each name matches the start of a member's name.
-    queries = [q for q in " ".join(context.args).replace(",", " ").lower().split() if q]
-    if not queries:
-        targets = everyone
-    else:
-        targets = [m for m in everyone if any(m.name.lower().startswith(q) for q in queries)]
-        unmatched = [q for q in queries if not any(m.name.lower().startswith(q) for m in everyone)]
-        if unmatched:
-            await update.effective_message.reply_text(
-                f"No member matches {', '.join(f'“{q}”' for q in unmatched)}. "
-                f"Registered: {', '.join(m.name for m in everyone)}"
-            )
-        if not targets:
+    action = query.data.removeprefix("tm:")
+    if action.startswith("t:"):
+        tid = int(action[2:])
+        menu["selected"] ^= {tid}
+    elif action == "all":
+        menu["selected"] = {tid for tid, _ in menu["members"]}
+    elif action == "none":
+        menu["selected"] = set()
+    elif action == "x":
+        menus.pop(query.message.message_id, None)
+        await query.answer()
+        await query.edit_message_text("Cancelled.")
+        return
+    elif action == "go":
+        if not menu["selected"]:
+            await query.answer("Select at least one person first.", show_alert=True)
             return
-    await _send_tokens(update, context, targets)
+        menus.pop(query.message.message_id, None)  # stops a second tap from running it twice
+        await query.answer()
+        store = _store(context)
+        targets = [m for m in store.all() if m.telegram_id in menu["selected"]]
+        if not targets:
+            await query.edit_message_text("Nobody you selected is registered anymore.")
+            return
+        await _send_tokens(context, query.message, targets)
+        return
+
+    await query.answer()
+    try:
+        await query.edit_message_reply_markup(reply_markup=_menu_markup(menu))
+    except BadRequest as exc:
+        if "not modified" not in str(exc).lower():  # e.g. "Select all" when all are already selected
+            raise
 
 
-async def _send_tokens(update: Update, context: ContextTypes.DEFAULT_TYPE, targets: list[Member]) -> None:
+async def _send_tokens(context: ContextTypes.DEFAULT_TYPE, status: Message, targets: list[Member]) -> None:
+    """Replace the menu message with a progress note, then with the tokens."""
     cfg = _cfg(context)
-    status = await update.effective_message.reply_text(
-        f"⏳ Logging in for {len(targets)} member{'s' if len(targets) != 1 else ''}…"
-    )
+    await status.edit_text(f"⏳ Logging in for {len(targets)} member{'s' if len(targets) != 1 else ''}…")
     results = await asyncio.gather(*(_fetch(m, cfg) for m in targets), return_exceptions=True)
 
     lines: list[str] = []
@@ -446,7 +512,7 @@ async def register_secret(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     try:
         member = _store(context).get(member.telegram_id) or member  # keeps a previously chosen matricola
         result = await _fetch(member, _cfg(context))
-        await status.edit_text(f"✅ Login works. Test token: {result.number}\nSend /token for your meal token.")
+        await status.edit_text(f"✅ Login works. Test token: {result.number}\nSend /token to get your meal token.")
     except ProfileChoiceNeeded as exc:
         await _offer_profiles(status, context, exc.profiles)
     except WelfareError as exc:
@@ -504,7 +570,7 @@ async def on_profile_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     try:
         result = await _fetch(member, _cfg(context), profile=chosen)
         await query.edit_message_text(
-            f"✅ Using matricola {chosen}. Test token: {result.number}\nSend /token for your meal token. "
+            f"✅ Using matricola {chosen}. Test token: {result.number}\nSend /token to get your meal token. "
             "Send /matricola to change it."
         )
     except WelfareError as exc:
@@ -576,7 +642,7 @@ def build_app(cfg: Config) -> Application:
     app.add_handler(CommandHandler("members", members))
     app.add_handler(CommandHandler("unregister", unregister))
     app.add_handler(CommandHandler("token", token))
-    app.add_handler(CommandHandler("token_all", token_all))
+    app.add_handler(CallbackQueryHandler(on_token_menu, pattern=r"^tm:"))
     app.add_handler(CommandHandler("linkgroup", linkgroup))
     app.add_handler(CommandHandler("matricola", matricola))
     app.add_handler(CallbackQueryHandler(on_profile_chosen, pattern=r"^mat:"))

@@ -1,9 +1,9 @@
 # meal-bot
 
 A self-hosted Telegram bot that fetches **360 Welfare meal tokens** for a small,
-trusted group. `/token` gets your own meal token; `/token_all` in the group
-chat logs into 360 Welfare as each registered member and replies with everyone's
-current token number:
+trusted group. Send `/token`, tick the people you want in the menu that opens,
+and the bot logs into 360 Welfare as each of them and replies with their
+current token numbers:
 
 ```
 🍽 Alice: 482913
@@ -105,7 +105,8 @@ token if everything works. Nothing is saved.
    four questions: display name, Codice Persona, password, secret key. The bot
    deletes the password and key messages and runs a test login.
    If the Polimi account has more than one matricola, the bot asks which one to use.
-8. Send `/token` for your own token, or `/token_all` in the group for everyone's.
+8. Send `/token`: a menu opens with you selected. Tap names to add or remove
+   people, then tap **Get**. Only the person who opened a menu can use it.
 
 The bot sets its own command menu and description in Telegram when it starts,
 so there's nothing else to configure in BotFather.
@@ -121,7 +122,7 @@ All settings live in `.env` (see [.env.example](.env.example)).
 | `ADMIN_USER_IDS` | yes | Your Telegram user ID (from `/whoami`). Admins can run `/linkgroup` and always have access. Comma-separated if several. |
 | `ALLOWED_USER_IDS` | no | Extra user IDs allowed without being in the group. |
 | `GROUP_CHAT_ID` | no | Fix the linked group here instead of using `/linkgroup` (the group's ID from `/whoami` sent in the group). |
-| `TOKEN_MESSAGE_TTL` | no | Delete `/token` and `/token_all` replies after this many seconds. `0` (default) keeps them. |
+| `TOKEN_MESSAGE_TTL` | no | Delete `/token` replies after this many seconds. `0` (default) keeps them. |
 | `DEBUG` | no | `1` saves every login page to `data/debug/` for troubleshooting. These files contain personal data. |
 | `DB_PATH` | no | Database location. Default: `data/mealbot.db` |
 
@@ -129,9 +130,8 @@ All settings live in `.env` (see [.env.example](.env.example)).
 
 | Command | Where | What |
 | --- | --- | --- |
-| `/token` | group or private | your own meal token |
-| `/token_all` | group or private | everyone's meal token |
-| `/token_all name name…` | group or private | only those members' tokens, e.g. `/token_all mert ayse` (each name matches the start of a member's name) |
+| `/token` | group or private | opens a menu to pick whose tokens to get, with you pre-selected. Only you can use your menu; it expires after 5 minutes. |
+| `/token name name…` | group or private | opens the menu with those members pre-selected, e.g. `/token mert ayse` (each name matches the start of a member's name) |
 | `/members` | anywhere | who is registered |
 | `/register` | private only | save or update your login |
 | `/unregister` | anywhere | delete your saved login |
@@ -156,7 +156,7 @@ only for people who trust you, and keep it locked down.
   them. In group chats the bot only works inside the linked group, so tokens
   are never posted anywhere else. Set the group so only admins can add members.
 - **Leaving the group:** the member's saved login is deleted automatically,
-  either when Telegram reports that they left or at the next `/token_all`. Give the
+  either when Telegram reports that they left or at the next `/token`. Give the
   bot admin rights in the group for the most reliable leave notifications.
 - **During registration:** the bot deletes the messages containing the password
   and secret key. An unfinished registration is discarded after 5 minutes.
