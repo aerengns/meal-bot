@@ -104,6 +104,7 @@ token if everything works. Nothing is saved.
 7. Each member sends `/register` to the bot **in a private chat** and answers
    four questions: display name, Codice Persona, password, secret key. The bot
    deletes the password and key messages and runs a test login.
+   If the Polimi account has more than one matricola, the bot asks which one to use.
 8. Send `/token` in the group.
 
 The bot sets its own command menu and description in Telegram when it starts,
@@ -133,6 +134,7 @@ All settings live in `.env` (see [.env.example](.env.example)).
 | `/members` | anywhere | who is registered |
 | `/register` | private only | save or update your login |
 | `/unregister` | anywhere | delete your saved login |
+| `/matricola` | private only | choose which matricola to use, if your Polimi account has several |
 | `/whoami` | anywhere | your Telegram user ID and the chat ID |
 | `/help` | anywhere | how to use the bot |
 | `/cancel` | private | stop a registration in progress |
@@ -172,6 +174,10 @@ only for people who trust you, and keep it locked down.
   their pages. Run `python -m mealbot.cli --debug`, look at the pages saved in
   `data/debug/` (delete them afterwards), and open an issue describing what
   changed, without attaching the files.
+- **"This Polimi account has more than one matricola"**: Polimi asks which
+  matricola to use after the login code. The bot shows the options as buttons
+  during `/register`; pick the one your meal benefit belongs to. Send
+  `/matricola` to change it later.
 - **Two copies running:** Telegram only allows one running copy per bot token.
   Stop the other one.
 

@@ -16,6 +16,7 @@ class Member:
     codice: str
     password: str
     secret: str
+    profile: str | None = None  # chosen matricola, for accounts that have several
 
 
 class Store:
@@ -35,6 +36,9 @@ class Store:
             )
             """
         )
+        columns = {row[1] for row in self._db.execute("PRAGMA table_info(members)")}
+        if "profile_enc" not in columns:  # added after the first release
+            self._db.execute("ALTER TABLE members ADD COLUMN profile_enc BLOB")
         self._db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self._db.commit()
         db_path.chmod(0o600)
@@ -66,13 +70,15 @@ class Store:
     def save(self, member: Member) -> None:
         self._db.execute(
             """
-            INSERT INTO members (telegram_id, name, codice_enc, password_enc, secret_enc)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO members (telegram_id, name, codice_enc, password_enc, secret_enc, profile_enc)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(telegram_id) DO UPDATE SET
                 name = excluded.name,
                 codice_enc = excluded.codice_enc,
                 password_enc = excluded.password_enc,
                 secret_enc = excluded.secret_enc,
+                -- re-registering keeps a previously chosen matricola
+                profile_enc = COALESCE(excluded.profile_enc, members.profile_enc),
                 updated_at = CURRENT_TIMESTAMP
             """,
             (
@@ -81,9 +87,21 @@ class Store:
                 self._enc(member.codice),
                 self._enc(member.password),
                 self._enc(member.secret),
+                self._enc(member.profile) if member.profile else None,
             ),
         )
         self._db.commit()
+
+    def set_profile(self, telegram_id: int, profile: str) -> bool:
+        cur = self._db.execute(
+            "UPDATE members SET profile_enc = ?, updated_at = CURRENT_TIMESTAMP WHERE telegram_id = ?",
+            (self._enc(profile), telegram_id),
+        )
+        self._db.commit()
+        return cur.rowcount > 0
+
+    def get(self, telegram_id: int) -> Member | None:
+        return next((m for m in self.all() if m.telegram_id == telegram_id), None)
 
     def delete(self, telegram_id: int) -> bool:
         cur = self._db.execute("DELETE FROM members WHERE telegram_id = ?", (telegram_id,))
@@ -95,9 +113,10 @@ class Store:
 
     def all(self) -> list[Member]:
         rows = self._db.execute(
-            "SELECT telegram_id, name, codice_enc, password_enc, secret_enc FROM members ORDER BY name COLLATE NOCASE"
+            "SELECT telegram_id, name, codice_enc, password_enc, secret_enc, profile_enc"
+            " FROM members ORDER BY name COLLATE NOCASE"
         ).fetchall()
         return [
-            Member(tid, name, self._dec(c), self._dec(p), self._dec(s))
-            for tid, name, c, p, s in rows
+            Member(tid, name, self._dec(c), self._dec(p), self._dec(s), self._dec(pr) if pr else None)
+            for tid, name, c, p, s, pr in rows
         ]

@@ -59,6 +59,31 @@ class LoginError(WelfareError):
 
 
 @dataclass
+class Profile:
+    """One matricola offered on Polimi's "Selezione della matricola" page."""
+
+    matricola: str
+    details: str  # e.g. "Studente, Attivo"
+    href: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.matricola} – {self.details}" if self.details else self.matricola
+
+
+class ProfileChoiceNeeded(WelfareError):
+    """The account has several matricole and none (or an unavailable one) was chosen."""
+
+    def __init__(self, profiles: list[Profile]):
+        self.profiles = profiles
+        super().__init__(
+            "This Polimi account has more than one matricola ("
+            + ", ".join(p.label for p in profiles)
+            + "). Choose one with /matricola in a private chat with the bot."
+        )
+
+
+@dataclass
 class MealToken:
     number: str
 
@@ -231,6 +256,41 @@ class _DebugDump:
         log.info("debug: saved %s", path)
 
 
+def _find_profiles(soup: BeautifulSoup, base_url: str) -> list[Profile]:
+    """Parse the matricola-selection table: one link per row, other cells describe it."""
+    profiles: list[Profile] = []
+    for table in soup.find_all("table"):
+        header = " ".join(table.get_text(" ", strip=True).split()[:12]).lower()
+        if "matricola" not in header:
+            continue
+        for row in table.find_all("tr"):
+            link = row.find("a", href=True)
+            if not link:
+                continue
+            href = link["href"].strip()
+            if href.lower().startswith(("javascript:", "#")):
+                continue
+            matricola = " ".join(link.get_text(" ", strip=True).split())
+            others = [
+                " ".join(cell.get_text(" ", strip=True).split())
+                for cell in row.find_all(["td", "th"])
+                if not cell.find("a")
+            ]
+            profiles.append(Profile(matricola, ", ".join(c for c in others if c), urljoin(base_url, href)))
+    return profiles
+
+
+def _pick_profile(profiles: list[Profile], wanted: str | None) -> Profile:
+    if wanted:
+        for p in profiles:
+            if p.matricola.lower() == wanted.lower():
+                return p
+        raise ProfileChoiceNeeded(profiles)  # saved matricola no longer offered
+    if len(profiles) == 1:
+        return profiles[0]
+    raise ProfileChoiceNeeded(profiles)
+
+
 def _describe_page(resp: httpx.Response, soup: BeautifulSoup) -> str:
     """A log-safe summary of a page: structure and visible headings, never field values."""
     parts = [f"{resp.status_code} {resp.url.host}{resp.url.path}"]
@@ -249,6 +309,13 @@ def _describe_page(resp: httpx.Response, soup: BeautifulSoup) -> str:
         ]
         action = urlparse(urljoin(str(resp.url), form.get("action") or "")).path
         parts.append(f"form{i}({form.get('method', 'get')} {action}): {fields[:25]}")
+    links = []
+    for a in soup.find_all("a", href=True)[:20]:
+        href = a["href"].strip()
+        target = href.split(":", 1)[0] + ":…" if href.lower().startswith("javascript:") else urlparse(href).path
+        links.append(f"{' '.join(a.get_text(' ', strip=True).split())[:40]!r}->{target}")
+    if links:
+        parts.append(f"links={links}")
     return " | ".join(parts)
 
 
@@ -263,9 +330,11 @@ async def _submit(client: httpx.AsyncClient, resp: httpx.Response, form: Tag, da
     return await client.get(url, params=data, headers={"Referer": str(resp.url)})
 
 
-async def _login(client: httpx.AsyncClient, codice: str, password: str, secret: str, dump: _DebugDump) -> None:
+async def _login(
+    client: httpx.AsyncClient, codice: str, password: str, secret: str, profile: str | None, dump: _DebugDump
+) -> None:
     resp = await client.get(AUTH_START)
-    sent_credentials = sent_otp = False
+    sent_credentials = sent_otp = chose_profile = False
 
     for step in range(MAX_STEPS):
         dump.save(step, resp)
@@ -275,6 +344,18 @@ async def _login(client: httpx.AsyncClient, codice: str, password: str, secret: 
             return
 
         soup = BeautifulSoup(resp.text, "html.parser")
+
+        # Accounts with several matricole get a "Selezione della matricola" table of links.
+        profiles = _find_profiles(soup, str(resp.url)) if sent_credentials else []
+        if profiles:
+            if chose_profile:
+                raise LoginError("Polimi showed the matricola choice again after choosing one.")
+            choice = _pick_profile(profiles, profile)
+            log.debug("step %d: choosing matricola %s", step, choice.matricola)
+            resp = await client.get(choice.href, headers={"Referer": str(resp.url)})
+            chose_profile = True
+            continue
+
         kind, form, otp_field = _classify(soup)
         log.debug("step %d: %s at %s", step, kind, resp.url)
 
@@ -327,10 +408,15 @@ async def get_meal_token(
     password: str,
     secret: str,
     *,
+    profile: str | None = None,
     label: str = "",
     debug_dir: Path | None = None,
 ) -> MealToken:
-    """Log in from scratch and generate one meal token."""
+    """Log in from scratch and generate one meal token.
+
+    `profile` is the matricola to pick for accounts that have several. Without
+    it, such accounts raise ProfileChoiceNeeded listing the options.
+    """
     lock = _user_locks.setdefault(codice, asyncio.Lock())
     async with lock:
         dump = _DebugDump(debug_dir, label or codice)
@@ -340,7 +426,7 @@ async def get_meal_token(
             headers={"User-Agent": USER_AGENT, "Accept-Language": "it-IT,it;q=0.9,en;q=0.8"},
         ) as client:
             try:
-                await _login(client, codice, password, secret, dump)
+                await _login(client, codice, password, secret, profile, dump)
                 resp = await client.get(
                     ACTION_URL,
                     params={"azione": "GENERA_TOKEN"},

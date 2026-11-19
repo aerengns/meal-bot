@@ -10,12 +10,15 @@ from telegram import (
     BotCommand,
     BotCommandScopeAllGroupChats,
     BotCommandScopeAllPrivateChats,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     Message,
     Update,
 )
 from telegram.constants import ChatMemberStatus, ChatType
 from telegram.ext import (
     Application,
+    CallbackQueryHandler,
     ChatMemberHandler,
     CommandHandler,
     ContextTypes,
@@ -28,7 +31,7 @@ from telegram.ext import (
 from .access import Access, Membership
 from .config import Config, load_config
 from .store import Member, Store
-from .welfare import MealToken, WelfareError, get_meal_token, normalize_secret
+from .welfare import MealToken, Profile, ProfileChoiceNeeded, WelfareError, get_meal_token, normalize_secret
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +53,7 @@ HELP = (
     "/members – who is registered\n"
     "/register – add or update your login (private chat only)\n"
     "/unregister – delete your saved login\n"
+    "/matricola – choose which matricola to use (if you have several)\n"
     "/whoami – your Telegram user ID and this chat's ID\n"
     "/help – show this message\n\n"
     "<b>Admin</b>\n"
@@ -73,6 +77,7 @@ PRIVATE_COMMANDS = [
     BotCommand("register", "Save or update your Polimi login"),
     BotCommand("members", "Who is registered"),
     BotCommand("unregister", "Delete your saved login"),
+    BotCommand("matricola", "Choose your matricola (if you have several)"),
     BotCommand("whoami", "Show your Telegram user ID"),
     BotCommand("help", "How to use this bot"),
     BotCommand("cancel", "Cancel registration"),
@@ -258,9 +263,15 @@ async def on_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 # /token
 # ---------------------------------------------------------------------------
 
-async def _fetch(member: Member, cfg: Config) -> MealToken:
+async def _fetch(member: Member, cfg: Config, *, profile: str | None = None, ask: bool = False) -> MealToken:
+    """Log in as a member. `ask=True` ignores the saved matricola so the choice is offered again."""
     return await get_meal_token(
-        member.codice, member.password, member.secret, label=member.name, debug_dir=cfg.debug_dir
+        member.codice,
+        member.password,
+        member.secret,
+        profile=None if ask else (profile or member.profile),
+        label=member.name,
+        debug_dir=cfg.debug_dir,
     )
 
 
@@ -388,8 +399,11 @@ async def register_secret(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
     status = await chat.send_message("Saved 🔒 Testing your login now…")
     try:
+        member = _store(context).get(member.telegram_id) or member  # keeps a previously chosen matricola
         result = await _fetch(member, _cfg(context))
         await status.edit_text(f"✅ Login works. Test token: {result.number}\nYou can use /token in the group now.")
+    except ProfileChoiceNeeded as exc:
+        await _offer_profiles(status, context, exc.profiles)
     except WelfareError as exc:
         log.warning("test login for %s failed: %s", member.name, exc)
         await status.edit_text(f"Saved, but the test login failed: {exc}\nFix it by running /register again.")
@@ -397,6 +411,65 @@ async def register_secret(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         log.exception("test login failed")
         await status.edit_text("Saved, but the test login hit an unexpected error (see bot logs).")
     return ConversationHandler.END
+
+
+# ---------------------------------------------------------------------------
+# Choosing a matricola (accounts with several)
+# ---------------------------------------------------------------------------
+
+async def _offer_profiles(message: Message, context: ContextTypes.DEFAULT_TYPE, profiles: list[Profile]) -> None:
+    context.user_data["profile_options"] = [p.matricola for p in profiles]
+    buttons = [[InlineKeyboardButton(p.label, callback_data=f"mat:{p.matricola}")] for p in profiles]
+    await message.edit_text(
+        "Your Polimi account has more than one matricola. "
+        "Which one should I use? Pick the one your meal benefit belongs to.",
+        reply_markup=InlineKeyboardMarkup(buttons),
+    )
+
+
+@restricted
+async def matricola(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await update.effective_message.reply_text("Send /matricola to me in a private chat.")
+        return
+    member = _store(context).get(update.effective_user.id)
+    if member is None:
+        await update.effective_message.reply_text("You aren't registered yet. Send /register first.")
+        return
+    status = await update.effective_message.reply_text("Logging in to see your matricole…")
+    try:
+        await _fetch(member, _cfg(context), ask=True)
+        await status.edit_text("Your account has only one matricola, so there's nothing to choose.")
+    except ProfileChoiceNeeded as exc:
+        await _offer_profiles(status, context, exc.profiles)
+    except WelfareError as exc:
+        await status.edit_text(f"Login failed: {exc}")
+
+
+async def on_profile_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    chosen = query.data.removeprefix("mat:")
+    store = _store(context)
+    member = store.get(query.from_user.id)
+    if member is None or chosen not in context.user_data.get("profile_options", []):
+        await query.answer("This choice has expired. Send /matricola again.", show_alert=True)
+        return
+    await query.answer()
+    context.user_data.pop("profile_options", None)
+    store.set_profile(member.telegram_id, chosen)
+    await query.edit_message_text(f"Saved matricola {chosen} 🔒 Testing your login…")
+    try:
+        result = await _fetch(member, _cfg(context), profile=chosen)
+        await query.edit_message_text(
+            f"✅ Using matricola {chosen}. Test token: {result.number}\nYou can use /token in the group now. "
+            "Send /matricola to change it."
+        )
+    except WelfareError as exc:
+        log.warning("test login for %s with matricola failed: %s", member.name, exc)
+        await query.edit_message_text(
+            f"Saved matricola {chosen}, but the test login failed: {exc}\n"
+            "If the meal benefit is on your other matricola, send /matricola to switch."
+        )
 
 
 async def register_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -461,6 +534,8 @@ def build_app(cfg: Config) -> Application:
     app.add_handler(CommandHandler("unregister", unregister))
     app.add_handler(CommandHandler("token", token))
     app.add_handler(CommandHandler("linkgroup", linkgroup))
+    app.add_handler(CommandHandler("matricola", matricola))
+    app.add_handler(CallbackQueryHandler(on_profile_chosen, pattern=r"^mat:"))
     app.add_handler(MessageHandler(filters.StatusUpdate.LEFT_CHAT_MEMBER, on_left_message))
     app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_migrate))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
