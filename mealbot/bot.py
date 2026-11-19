@@ -13,9 +13,10 @@ from telegram import (
     Message,
     Update,
 )
-from telegram.constants import ChatType
+from telegram.constants import ChatMemberStatus, ChatType
 from telegram.ext import (
     Application,
+    ChatMemberHandler,
     CommandHandler,
     ContextTypes,
     ConversationHandler,
@@ -24,6 +25,7 @@ from telegram.ext import (
     filters,
 )
 
+from .access import Access, Membership
 from .config import Config, load_config
 from .store import Member, Store
 from .welfare import MealToken, WelfareError, get_meal_token, normalize_secret
@@ -36,11 +38,12 @@ HELP = (
     "🍽 <b>Meal bot</b>\n"
     "Get your group's 360 Welfare meal tokens with one command.\n\n"
     "<b>Getting started</b>\n"
-    "1. Send /whoami and give your user ID to the bot's admin so they can add you.\n"
-    "2. Once added, send /register here in this private chat. I'll ask for a display name, "
+    "1. Join the bot's Telegram group. Everyone in the group can use the bot.\n"
+    "2. Send /register here in this private chat. I'll ask for a display name, "
     "your Polimi Codice Persona, password and authenticator secret key. "
     "I delete your password and key messages right away and test the login.\n"
     "3. In the group, send /token to get everyone's meal token.\n\n"
+    "If you leave the group, your saved login is deleted automatically.\n\n"
     "<b>Commands</b>\n"
     "/token – everyone's meal token\n"
     "/token <i>name</i> – one person's token\n"
@@ -48,15 +51,17 @@ HELP = (
     "/register – add or update your login (private chat only)\n"
     "/unregister – delete your saved login\n"
     "/whoami – your Telegram user ID and this chat's ID\n"
-    "/help – show this message"
+    "/help – show this message\n\n"
+    "<b>Admin</b>\n"
+    "/linkgroup – send in a group to make it the bot's group"
 )
 
 # Shown on the bot's empty chat screen ("What can this bot do?"), max 512 characters.
 DESCRIPTION = (
     "🍽 Get your group's 360 Welfare meal tokens with one command.\n\n"
     "How to start:\n"
-    "1. Press Start, then send /whoami and give your ID to the admin.\n"
-    "2. Send /register to save your Polimi login (it's stored encrypted).\n"
+    "1. Join the bot's Telegram group: everyone in it can use the bot.\n"
+    "2. Press Start and send /register to save your Polimi login (it's stored encrypted).\n"
     "3. Send /token in the group to get everyone's token.\n\n"
     "Send /help for all commands."
 )
@@ -88,21 +93,54 @@ def _store(context: ContextTypes.DEFAULT_TYPE) -> Store:
     return context.bot_data["store"]
 
 
+def _access(context: ContextTypes.DEFAULT_TYPE) -> Access:
+    return context.bot_data["access"]
+
+
 def restricted(handler):
-    """Only users listed in ALLOWED_USER_IDS may use the wrapped command."""
+    """Only allowed users (group members, admins, ALLOWED_USER_IDS) may use the command,
+    and in group chats only inside the linked group."""
 
     @functools.wraps(handler)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        user = update.effective_user
-        if user is None or user.id not in _cfg(context).allowed_user_ids:
-            if update.effective_message:
-                await update.effective_message.reply_text(
-                    "You're not on this bot's member list. Send /whoami and ask the admin to add your ID."
-                )
+        user, chat, message = update.effective_user, update.effective_chat, update.effective_message
+        access = _access(context)
+        refusal = None
+        if user is None or chat is None:
+            return ConversationHandler.END
+        if chat.type != ChatType.PRIVATE and chat.id != access.group_id:
+            refusal = "I only work in my own group. The bot's admin can link this group with /linkgroup."
+        elif not await access.is_allowed(context.bot, user.id):
+            if access.group_id is None:
+                refusal = "This bot isn't linked to a group yet. The admin needs to send /linkgroup in the group."
+            else:
+                refusal = "Only members of this bot's group can use it. Ask to be added to the group."
+        if refusal:
+            if message:
+                await message.reply_text(refusal)
             return ConversationHandler.END
         return await handler(update, context)
 
     return wrapper
+
+
+async def _remove_leaver(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> str | None:
+    """Delete the saved login of someone who left the group. Returns their name if one was deleted."""
+    access, store = _access(context), _store(context)
+    access.forget(user_id)
+    if access.is_listed(user_id):
+        return None  # allowed independently of the group
+    name = store.get_member_name(user_id)
+    if not name or not store.delete(user_id):
+        return None
+    log.info("removed saved login of %s (%s): no longer in the group", name, user_id)
+    try:
+        await context.bot.send_message(
+            user_id, "You're no longer in the meal bot's group, so I deleted your saved login."
+        )
+    except Exception:
+        pass  # they may have blocked the bot
+    return name
 
 
 async def _delete_quietly(message: Message | None) -> None:
@@ -144,10 +182,76 @@ async def members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(text)
 
 
-@restricted
 async def unregister(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # Anyone may delete their own login, even if they no longer have access.
     removed = _store(context).delete(update.effective_user.id)
     await update.effective_message.reply_text("Your login was deleted." if removed else "You weren't registered.")
+
+
+# ---------------------------------------------------------------------------
+# Linked group: /linkgroup and keeping logins in sync with membership
+# ---------------------------------------------------------------------------
+
+async def linkgroup(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    access, chat, message = _access(context), update.effective_chat, update.effective_message
+    if not access.is_admin(update.effective_user.id):
+        await message.reply_text("Only the bot's admin can link a group.")
+        return
+    if chat.type == ChatType.PRIVATE:
+        await message.reply_text("Send /linkgroup inside the group you want to link.")
+        return
+    if _cfg(context).group_chat_id is not None:
+        await message.reply_text("The group is fixed by GROUP_CHAT_ID in .env. Remove it there to use /linkgroup.")
+        return
+    access.link_group(chat.id)
+    await message.reply_text(
+        "✅ Linked. Everyone in this group can now use the bot, and anyone who leaves loses access "
+        "and their saved login is deleted.\n\n"
+        "Tip: set the group so only admins can add members (Edit → Permissions)."
+    )
+
+
+async def on_left_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Service message: someone left or was removed from a group."""
+    message = update.effective_message
+    left = message.left_chat_member
+    if left is None or message.chat_id != _access(context).group_id:
+        return
+    if left.id == context.bot.id:
+        log.warning("the bot was removed from the linked group")
+        return
+    name = await _remove_leaver(context, left.id)
+    if name:
+        await message.chat.send_message(f"🚪 {name} left the group, so their saved login was deleted.")
+
+
+async def on_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Member status change (only delivered when the bot is a group admin)."""
+    change = update.chat_member
+    if change is None or change.chat.id != _access(context).group_id:
+        return
+    new = change.new_chat_member
+    gone = new.status in {ChatMemberStatus.LEFT, ChatMemberStatus.BANNED} or (
+        new.status == ChatMemberStatus.RESTRICTED and not getattr(new, "is_member", True)
+    )
+    if not gone:
+        _access(context).forget(new.user.id)
+        return
+    name = await _remove_leaver(context, new.user.id)
+    if name:
+        await context.bot.send_message(change.chat.id, f"🚪 {name} left the group, so their saved login was deleted.")
+
+
+async def on_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """A group upgraded to a supergroup gets a new chat ID; follow it."""
+    message = update.effective_message
+    access = _access(context)
+    if message.migrate_to_chat_id and message.chat_id == access.group_id:
+        if _cfg(context).group_chat_id is not None:
+            log.warning("linked group moved to %s: update GROUP_CHAT_ID in .env", message.migrate_to_chat_id)
+        else:
+            access.link_group(message.migrate_to_chat_id)
+            log.info("linked group migrated to %s", message.migrate_to_chat_id)
 
 
 # ---------------------------------------------------------------------------
@@ -160,10 +264,31 @@ async def _fetch(member: Member, cfg: Config) -> MealToken:
     )
 
 
+async def _prune_leavers(context: ContextTypes.DEFAULT_TYPE) -> list[str]:
+    """Catch leavers the bot missed (e.g. while it was offline) before fetching tokens."""
+    access, store = _access(context), _store(context)
+    if access.group_id is None:
+        return []
+    candidates = [m for m in store.all() if not access.is_listed(m.telegram_id)]
+    states = await asyncio.gather(*(access.membership(context.bot, m.telegram_id) for m in candidates))
+    removed = []
+    for member, state in zip(candidates, states):
+        if state is Membership.GONE:
+            name = await _remove_leaver(context, member.telegram_id)
+            if name:
+                removed.append(name)
+    return removed
+
+
 @restricted
 async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     cfg = _cfg(context)
+    removed = await _prune_leavers(context)
     everyone = _store(context).all()
+    if removed:
+        await update.effective_message.reply_text(
+            "🚪 No longer in the group, saved login deleted: " + ", ".join(removed)
+        )
     if not everyone:
         await update.effective_message.reply_text("Nobody is registered yet. DM me /register.")
         return
@@ -308,8 +433,10 @@ def build_app(cfg: Config) -> Application:
         .post_init(_set_profile)
         .build()
     )
+    store = Store(cfg.db_path, cfg.master_key)
     app.bot_data["config"] = cfg
-    app.bot_data["store"] = Store(cfg.db_path, cfg.master_key)
+    app.bot_data["store"] = store
+    app.bot_data["access"] = Access(cfg, store)
 
     text = filters.TEXT & ~filters.COMMAND
     app.add_handler(
@@ -331,6 +458,10 @@ def build_app(cfg: Config) -> Application:
     app.add_handler(CommandHandler("members", members))
     app.add_handler(CommandHandler("unregister", unregister))
     app.add_handler(CommandHandler("token", token))
+    app.add_handler(CommandHandler("linkgroup", linkgroup))
+    app.add_handler(MessageHandler(filters.StatusUpdate.LEFT_CHAT_MEMBER, on_left_message))
+    app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_migrate))
+    app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     return app
 
 
@@ -338,6 +469,10 @@ def main() -> None:
     logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     cfg = load_config()
-    if not cfg.allowed_user_ids:
-        log.warning("ALLOWED_USER_IDS is empty: only /whoami and /help will work until you add IDs to .env")
-    build_app(cfg).run_polling(allowed_updates=Update.ALL_TYPES)
+    app = build_app(cfg)
+    access: Access = app.bot_data["access"]
+    if not cfg.admin_user_ids:
+        log.warning("ADMIN_USER_IDS is empty: nobody can run /linkgroup. Add your user ID (from /whoami) to .env")
+    if access.group_id is None and not cfg.allowed_user_ids:
+        log.warning("No group linked and ALLOWED_USER_IDS is empty: only admins can use the bot until you /linkgroup")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)

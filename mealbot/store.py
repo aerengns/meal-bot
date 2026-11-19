@@ -35,8 +35,24 @@ class Store:
             )
             """
         )
+        self._db.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         self._db.commit()
         db_path.chmod(0o600)
+
+    def get_setting(self, key: str) -> str | None:
+        row = self._db.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_setting(self, key: str, value: str) -> None:
+        self._db.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, value),
+        )
+        self._db.commit()
+
+    def get_member_name(self, telegram_id: int) -> str | None:
+        row = self._db.execute("SELECT name FROM members WHERE telegram_id = ?", (telegram_id,)).fetchone()
+        return row[0] if row else None
 
     def _enc(self, value: str) -> bytes:
         return self._fernet.encrypt(value.encode())

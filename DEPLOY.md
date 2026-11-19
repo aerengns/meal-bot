@@ -99,7 +99,7 @@ key and leave "Allow write access" **unticked**. Then clone with
 cd ~/meal-bot
 cp .env.example .env
 .venv/bin/python -m mealbot.genkey   # paste the output as MASTER_KEY
-nano .env                            # set BOT_TOKEN, MASTER_KEY, ALLOWED_USER_IDS
+nano .env                            # set BOT_TOKEN, MASTER_KEY, ADMIN_USER_IDS
 chmod 600 .env
 sudo systemctl start meal-bot
 ```
@@ -126,7 +126,8 @@ sudo systemctl restart meal-bot
 journalctl -u meal-bot -f
 ```
 
-You should see `Application started`. Send `/token` in your group.
+You should see `Application started`. If the group isn't linked yet, send
+`/linkgroup` in it, then try `/token`.
 
 ## Everyday commands (on the server)
 

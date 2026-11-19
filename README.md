@@ -96,13 +96,15 @@ token if everything works. Nothing is saved.
    ```bash
    python -m mealbot
    ```
-5. Each person who should use the bot opens it in Telegram and sends `/whoami`.
-   Put their user IDs in `ALLOWED_USER_IDS` in `.env` (comma-separated), then
-   restart the bot.
-6. Each member sends `/register` to the bot **in a private chat** and answers
+5. Send `/whoami` to the bot, put your user ID in `ADMIN_USER_IDS` in `.env`,
+   and restart the bot.
+6. Add the bot to your group chat and send `/linkgroup` there. From now on,
+   **everyone in that group can use the bot**: to give someone access, add
+   them to the group. In the group settings, allow only admins to add members.
+7. Each member sends `/register` to the bot **in a private chat** and answers
    four questions: display name, Codice Persona, password, secret key. The bot
    deletes the password and key messages and runs a test login.
-7. Add the bot to your group chat and send `/token`.
+8. Send `/token` in the group.
 
 The bot sets its own command menu and description in Telegram when it starts,
 so there's nothing else to configure in BotFather.
@@ -115,7 +117,9 @@ All settings live in `.env` (see [.env.example](.env.example)).
 | --- | --- | --- |
 | `BOT_TOKEN` | yes | Bot token from @BotFather |
 | `MASTER_KEY` | yes | Encryption key for saved logins, from `python -m mealbot.genkey`. If it's lost or changed, everyone has to `/register` again. |
-| `ALLOWED_USER_IDS` | yes | Comma-separated Telegram user IDs allowed to use the bot. Empty means nobody can. |
+| `ADMIN_USER_IDS` | yes | Your Telegram user ID (from `/whoami`). Admins can run `/linkgroup` and always have access. Comma-separated if several. |
+| `ALLOWED_USER_IDS` | no | Extra user IDs allowed without being in the group. |
+| `GROUP_CHAT_ID` | no | Fix the linked group here instead of using `/linkgroup` (the group's ID from `/whoami` sent in the group). |
 | `TOKEN_MESSAGE_TTL` | no | Delete `/token` replies after this many seconds. `0` (default) keeps them. |
 | `DEBUG` | no | `1` saves every login page to `data/debug/` for troubleshooting. These files contain personal data. |
 | `DB_PATH` | no | Database location. Default: `data/mealbot.db` |
@@ -132,6 +136,7 @@ All settings live in `.env` (see [.env.example](.env.example)).
 | `/whoami` | anywhere | your Telegram user ID and the chat ID |
 | `/help` | anywhere | how to use the bot |
 | `/cancel` | private | stop a registration in progress |
+| `/linkgroup` | group, admin only | make this group the bot's group |
 
 ## Security
 
@@ -142,8 +147,14 @@ only for people who trust you, and keep it locked down.
   secret, encrypted with `MASTER_KEY` (Fernet: AES-128 + HMAC) in
   `data/mealbot.db`. The database and key together give full access to those
   accounts. Keep `.env` and `data/` private; both are in `.gitignore`.
-- **Who can use it:** only Telegram user IDs in `ALLOWED_USER_IDS`. Everyone
-  else gets a refusal and the bot does no logins for them.
+- **Who can use it:** members of the linked group, plus admins and anyone in
+  `ALLOWED_USER_IDS`. Membership is checked with Telegram on each use (cached
+  for a minute). Everyone else gets a refusal and the bot does no logins for
+  them. In group chats the bot only works inside the linked group, so tokens
+  are never posted anywhere else. Set the group so only admins can add members.
+- **Leaving the group:** the member's saved login is deleted automatically,
+  either when Telegram reports that they left or at the next `/token`. Give the
+  bot admin rights in the group for the most reliable leave notifications.
 - **During registration:** the bot deletes the messages containing the password
   and secret key. An unfinished registration is discarded after 5 minutes.
 - **Network:** the bot only makes outgoing connections (Telegram, Polimi, 360

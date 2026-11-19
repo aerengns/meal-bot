@@ -15,7 +15,9 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 class Config:
     bot_token: str
     master_key: str
+    admin_user_ids: frozenset[int]
     allowed_user_ids: frozenset[int]
+    group_chat_id: int | None
     db_path: Path
     debug_dir: Path | None
     token_message_ttl: int
@@ -38,10 +40,14 @@ def load_config(require_bot: bool = True) -> Config:
     data_dir = PROJECT_DIR / "data"
     debug = os.getenv("DEBUG", "0").lower() in {"1", "true", "yes"}
 
+    group = os.getenv("GROUP_CHAT_ID", "").strip()
+
     return Config(
         bot_token=bot_token,
         master_key=master_key,
+        admin_user_ids=_int_set(os.getenv("ADMIN_USER_IDS", "")),
         allowed_user_ids=_int_set(os.getenv("ALLOWED_USER_IDS", "")),
+        group_chat_id=int(group) if group else None,
         db_path=Path(os.getenv("DB_PATH", data_dir / "mealbot.db")),
         debug_dir=data_dir / "debug" if debug else None,
         token_message_ttl=int(os.getenv("TOKEN_MESSAGE_TTL", "0")),
