@@ -1,4 +1,4 @@
-"""Telegram bot: /token posts every member's 360 Welfare meal token."""
+"""Telegram bot: /token posts your 360 Welfare meal token, /token_all everyone's."""
 
 from __future__ import annotations
 
@@ -45,11 +45,12 @@ HELP = (
     "2. Send /register here in this private chat. I'll ask for a display name, "
     "your Polimi Codice Persona, password and authenticator secret key. "
     "I delete your password and key messages right away and test the login.\n"
-    "3. In the group, send /token to get everyone's meal token.\n\n"
+    "3. Send /token for your own meal token, or /token_all in the group for everyone's.\n\n"
     "If you leave the group, your saved login is deleted automatically.\n\n"
     "<b>Commands</b>\n"
-    "/token – everyone's meal token\n"
-    "/token <i>name</i> – one person's token\n"
+    "/token – your own meal token\n"
+    "/token_all – everyone's meal token\n"
+    "/token_all <i>name</i> – one person's token\n"
     "/members – who is registered\n"
     "/register – add or update your login (private chat only)\n"
     "/unregister – delete your saved login\n"
@@ -66,14 +67,15 @@ DESCRIPTION = (
     "How to start:\n"
     "1. Join the bot's Telegram group: everyone in it can use the bot.\n"
     "2. Press Start and send /register to save your Polimi login (it's stored encrypted).\n"
-    "3. Send /token in the group to get everyone's token.\n\n"
+    "3. Send /token for your token, or /token_all in the group for everyone's.\n\n"
     "Send /help for all commands."
 )
 # Shown on the bot's profile page and when it's shared, max 120 characters.
-SHORT_DESCRIPTION = "Get your group's 360 Welfare meal tokens with /token. Send /help to see how it works."
+SHORT_DESCRIPTION = "Get your 360 Welfare meal token with /token, or the whole group's with /token_all."
 
 PRIVATE_COMMANDS = [
-    BotCommand("token", "Everyone's meal token (add a name for one person)"),
+    BotCommand("token", "Your meal token"),
+    BotCommand("token_all", "Everyone's meal token (add a name for one person)"),
     BotCommand("register", "Save or update your Polimi login"),
     BotCommand("members", "Who is registered"),
     BotCommand("unregister", "Delete your saved login"),
@@ -83,7 +85,8 @@ PRIVATE_COMMANDS = [
     BotCommand("cancel", "Cancel registration"),
 ]
 GROUP_COMMANDS = [
-    BotCommand("token", "Everyone's meal token (add a name for one person)"),
+    BotCommand("token", "Your meal token"),
+    BotCommand("token_all", "Everyone's meal token (add a name for one person)"),
     BotCommand("members", "Who is registered"),
     BotCommand("whoami", "Show your Telegram user ID"),
     BotCommand("help", "How to use this bot"),
@@ -293,7 +296,20 @@ async def _prune_leavers(context: ContextTypes.DEFAULT_TYPE) -> list[str]:
 
 @restricted
 async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    cfg = _cfg(context)
+    """/token: the caller's own meal token."""
+    member = _store(context).get(update.effective_user.id)
+    if member is None:
+        await update.effective_message.reply_text(
+            "You aren't registered yet. Send /register to me in a private chat. "
+            "Use /token_all for everyone's tokens."
+        )
+        return
+    await _send_tokens(update, context, [member])
+
+
+@restricted
+async def token_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """/token_all [name]: every member's token, or the members whose name starts with `name`."""
     removed = await _prune_leavers(context)
     everyone = _store(context).all()
     if removed:
@@ -311,7 +327,11 @@ async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"No member matches “{query}”. Registered: {', '.join(m.name for m in everyone)}"
         )
         return
+    await _send_tokens(update, context, targets)
 
+
+async def _send_tokens(update: Update, context: ContextTypes.DEFAULT_TYPE, targets: list[Member]) -> None:
+    cfg = _cfg(context)
     status = await update.effective_message.reply_text(
         f"⏳ Logging in for {len(targets)} member{'s' if len(targets) != 1 else ''}…"
     )
@@ -401,7 +421,7 @@ async def register_secret(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     try:
         member = _store(context).get(member.telegram_id) or member  # keeps a previously chosen matricola
         result = await _fetch(member, _cfg(context))
-        await status.edit_text(f"✅ Login works. Test token: {result.number}\nYou can use /token in the group now.")
+        await status.edit_text(f"✅ Login works. Test token: {result.number}\nSend /token for your meal token.")
     except ProfileChoiceNeeded as exc:
         await _offer_profiles(status, context, exc.profiles)
     except WelfareError as exc:
@@ -461,7 +481,7 @@ async def on_profile_chosen(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     try:
         result = await _fetch(member, _cfg(context), profile=chosen)
         await query.edit_message_text(
-            f"✅ Using matricola {chosen}. Test token: {result.number}\nYou can use /token in the group now. "
+            f"✅ Using matricola {chosen}. Test token: {result.number}\nSend /token for your meal token. "
             "Send /matricola to change it."
         )
     except WelfareError as exc:
@@ -533,6 +553,7 @@ def build_app(cfg: Config) -> Application:
     app.add_handler(CommandHandler("members", members))
     app.add_handler(CommandHandler("unregister", unregister))
     app.add_handler(CommandHandler("token", token))
+    app.add_handler(CommandHandler("token_all", token_all))
     app.add_handler(CommandHandler("linkgroup", linkgroup))
     app.add_handler(CommandHandler("matricola", matricola))
     app.add_handler(CallbackQueryHandler(on_profile_chosen, pattern=r"^mat:"))
