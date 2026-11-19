@@ -1,0 +1,24 @@
+# Installed by deploy/setup.sh (placeholders __USER__ and __DIR__ are filled in there).
+[Unit]
+Description=meal-bot Telegram bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+WorkingDirectory=__DIR__
+ExecStart=__DIR__/.venv/bin/python -m mealbot
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+# Hardening: the bot only needs to write to its data/ folder.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=__DIR__/data
+
+[Install]
+WantedBy=multi-user.target

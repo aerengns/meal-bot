@@ -77,12 +77,6 @@ diagnosed. Those files contain personal data: delete them afterwards.
 | `/unregister` | anywhere | delete your login |
 | `/whoami` | anywhere | your user ID and the chat ID |
 
-## Running it all the time
-
-`python -m mealbot` uses polling, so it needs no domain or open ports. It
-runs anywhere that stays on: a Raspberry Pi, a small VPS, or your Mac (it
-stops when the Mac sleeps). Copy the folder including `.env` and `data/`.
-
 ## Security notes
 
 - `data/mealbot.db` + `MASTER_KEY` = everyone's full Polimi login. Keep `.env`
@@ -91,3 +85,7 @@ stops when the Mac sleeps). Copy the folder including `.env` and `data/`.
 - Set `TOKEN_MESSAGE_TTL` (seconds) to auto-delete token messages from the chat.
 - If the login stops working, run `python -m mealbot.cli --debug` and look at
   the saved pages: Polimi may have changed its login form.
+
+## Deploying
+
+See [DEPLOY.md](DEPLOY.md) for running it on a free Oracle Cloud server.
