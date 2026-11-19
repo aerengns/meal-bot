@@ -39,7 +39,7 @@ NAME, CODICE, PASSWORD, SECRET = range(4)
 
 HELP = (
     "🍽 <b>Meal bot</b>\n"
-    "Get your group's 360 Welfare meal tokens with one command.\n\n"
+    "Get your 360 Welfare meal token with /token, or your whole group's with /token_all.\n\n"
     "<b>Getting started</b>\n"
     "1. Join the bot's Telegram group. Everyone in the group can use the bot.\n"
     "2. Send /register here in this private chat. I'll ask for a display name, "
@@ -63,7 +63,7 @@ HELP = (
 
 # Shown on the bot's empty chat screen ("What can this bot do?"), max 512 characters.
 DESCRIPTION = (
-    "🍽 Get your group's 360 Welfare meal tokens with one command.\n\n"
+    "🍽 Get your 360 Welfare meal token with /token, or your whole group's with /token_all.\n\n"
     "How to start:\n"
     "1. Join the bot's Telegram group: everyone in it can use the bot.\n"
     "2. Press Start and send /register to save your Polimi login (it's stored encrypted).\n"
@@ -132,6 +132,27 @@ def restricted(handler):
     return wrapper
 
 
+def registered(handler):
+    """The command needs the caller to have a saved login; otherwise ask them to register.
+    Put it below @restricted so access is checked first."""
+
+    @functools.wraps(handler)
+    async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if _store(context).get_member_name(update.effective_user.id) is None:
+            if update.effective_chat.type == ChatType.PRIVATE:
+                text = "You aren't registered yet. Send /register to save your Polimi login first."
+            else:
+                text = (
+                    "You aren't registered yet. Open a private chat with me "
+                    f"(t.me/{context.bot.username}) and send /register to save your Polimi login first."
+                )
+            await update.effective_message.reply_text(text)
+            return ConversationHandler.END
+        return await handler(update, context)
+
+    return wrapper
+
+
 async def _remove_leaver(context: ContextTypes.DEFAULT_TYPE, user_id: int) -> str | None:
     """Delete the saved login of someone who left the group. Returns their name if one was deleted."""
     access, store = _access(context), _store(context)
@@ -184,6 +205,7 @@ async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 @restricted
+@registered
 async def members(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     names = _store(context).names()
     text = "Registered: " + ", ".join(names) if names else "Nobody is registered yet. DM me /register."
@@ -295,19 +317,15 @@ async def _prune_leavers(context: ContextTypes.DEFAULT_TYPE) -> list[str]:
 
 
 @restricted
+@registered
 async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/token: the caller's own meal token."""
     member = _store(context).get(update.effective_user.id)
-    if member is None:
-        await update.effective_message.reply_text(
-            "You aren't registered yet. Send /register to me in a private chat. "
-            "Use /token_all for everyone's tokens."
-        )
-        return
     await _send_tokens(update, context, [member])
 
 
 @restricted
+@registered
 async def token_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """/token_all [name]: every member's token, or the members whose name starts with `name`."""
     removed = await _prune_leavers(context)
@@ -448,14 +466,12 @@ async def _offer_profiles(message: Message, context: ContextTypes.DEFAULT_TYPE, 
 
 
 @restricted
+@registered
 async def matricola(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if update.effective_chat.type != ChatType.PRIVATE:
         await update.effective_message.reply_text("Send /matricola to me in a private chat.")
         return
     member = _store(context).get(update.effective_user.id)
-    if member is None:
-        await update.effective_message.reply_text("You aren't registered yet. Send /register first.")
-        return
     status = await update.effective_message.reply_text("Logging in to see your matricole…")
     try:
         await _fetch(member, _cfg(context), ask=True)
