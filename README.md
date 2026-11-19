@@ -131,7 +131,7 @@ All settings live in `.env` (see [.env.example](.env.example)).
 | --- | --- | --- |
 | `/token` | group or private | your own meal token |
 | `/token_all` | group or private | everyone's meal token |
-| `/token_all name` | group or private | one member's token (matches the start of the name) |
+| `/token_all name name…` | group or private | only those members' tokens, e.g. `/token_all mert ayse` (each name matches the start of a member's name) |
 | `/members` | anywhere | who is registered |
 | `/register` | private only | save or update your login |
 | `/unregister` | anywhere | delete your saved login |

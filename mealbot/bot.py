@@ -50,7 +50,7 @@ HELP = (
     "<b>Commands</b>\n"
     "/token – your own meal token\n"
     "/token_all – everyone's meal token\n"
-    "/token_all <i>name</i> – one person's token\n"
+    "/token_all <i>name name…</i> – only those people's tokens, e.g. /token_all mert ayse\n"
     "/members – who is registered\n"
     "/register – add or update your login (private chat only)\n"
     "/unregister – delete your saved login\n"
@@ -75,7 +75,7 @@ SHORT_DESCRIPTION = "Get your 360 Welfare meal token with /token, or the whole g
 
 PRIVATE_COMMANDS = [
     BotCommand("token", "Your meal token"),
-    BotCommand("token_all", "Everyone's meal token (add a name for one person)"),
+    BotCommand("token_all", "Everyone's meal token (add names to pick people)"),
     BotCommand("register", "Save or update your Polimi login"),
     BotCommand("members", "Who is registered"),
     BotCommand("unregister", "Delete your saved login"),
@@ -86,7 +86,7 @@ PRIVATE_COMMANDS = [
 ]
 GROUP_COMMANDS = [
     BotCommand("token", "Your meal token"),
-    BotCommand("token_all", "Everyone's meal token (add a name for one person)"),
+    BotCommand("token_all", "Everyone's meal token (add names to pick people)"),
     BotCommand("members", "Who is registered"),
     BotCommand("whoami", "Show your Telegram user ID"),
     BotCommand("help", "How to use this bot"),
@@ -327,7 +327,7 @@ async def token(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 @restricted
 @registered
 async def token_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """/token_all [name]: every member's token, or the members whose name starts with `name`."""
+    """/token_all [names…]: every member's token, or only the named members' tokens."""
     removed = await _prune_leavers(context)
     everyone = _store(context).all()
     if removed:
@@ -338,13 +338,20 @@ async def token_all(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await update.effective_message.reply_text("Nobody is registered yet. DM me /register.")
         return
 
-    query = " ".join(context.args).strip().lower()
-    targets = [m for m in everyone if m.name.lower().startswith(query)] if query else everyone
-    if not targets:
-        await update.effective_message.reply_text(
-            f"No member matches “{query}”. Registered: {', '.join(m.name for m in everyone)}"
-        )
-        return
+    # "/token_all mert ayse" or "/token_all mert, ayse": each name matches the start of a member's name.
+    queries = [q for q in " ".join(context.args).replace(",", " ").lower().split() if q]
+    if not queries:
+        targets = everyone
+    else:
+        targets = [m for m in everyone if any(m.name.lower().startswith(q) for q in queries)]
+        unmatched = [q for q in queries if not any(m.name.lower().startswith(q) for m in everyone)]
+        if unmatched:
+            await update.effective_message.reply_text(
+                f"No member matches {', '.join(f'“{q}”' for q in unmatched)}. "
+                f"Registered: {', '.join(m.name for m in everyone)}"
+            )
+        if not targets:
+            return
     await _send_tokens(update, context, targets)
 
 
