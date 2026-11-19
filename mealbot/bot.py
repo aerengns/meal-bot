@@ -20,6 +20,7 @@ from telegram.ext import (
     ContextTypes,
     ConversationHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -277,6 +278,14 @@ async def register_cancel(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     return ConversationHandler.END
 
 
+async def register_timeout(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """Forget a half-finished registration (it may contain a password) after the timeout."""
+    context.user_data.clear()
+    if update and update.effective_chat:
+        await update.effective_chat.send_message("Registration timed out. Nothing was saved; send /register to start again.")
+    return ConversationHandler.END
+
+
 # ---------------------------------------------------------------------------
 
 async def _set_profile(app: Application) -> None:
@@ -311,6 +320,7 @@ def build_app(cfg: Config) -> Application:
                 CODICE: [MessageHandler(text, register_codice)],
                 PASSWORD: [MessageHandler(text, register_password)],
                 SECRET: [MessageHandler(text, register_secret)],
+                ConversationHandler.TIMEOUT: [TypeHandler(Update, register_timeout)],
             },
             fallbacks=[CommandHandler("cancel", register_cancel)],
             conversation_timeout=300,

@@ -1,8 +1,23 @@
 # meal-bot
 
-A Telegram bot for a small group of friends. Anyone in the group sends `/token`
-and the bot logs into 360 Welfare (through the Polimi login) as each member and
-posts everyone's meal token number.
+A self-hosted Telegram bot that fetches **360 Welfare meal tokens** for a small,
+trusted group. Someone sends `/token` in the group chat, and the bot logs into
+360 Welfare as each registered member and replies with everyone's current token
+number:
+
+```
+🍽 Alice: 482913
+🍽 Bob: 771204
+```
+
+It works with 360 Welfare accounts that sign in through the **Politecnico di
+Milano login** (Codice Persona + password + authenticator app).
+
+> **Disclaimer.** This is an unofficial project. It is not affiliated with or
+> endorsed by 360 Welfare or Politecnico di Milano. Only register accounts that
+> you own, or whose owners have agreed, and check that this use is allowed by the
+> terms of your meal benefit and of the services involved. You are responsible for
+> how you use it. It may stop working if either site changes its login.
 
 ## How it works
 
@@ -10,19 +25,29 @@ For each member, on every request, the bot:
 
 1. opens `login.360welfare.it/politecnico_auth.php`, which forwards to the Polimi login,
 2. submits the Codice Persona and password,
-3. submits a 6-digit authenticator code generated from the member's secret key,
-4. follows the redirect back to 360 Welfare (this creates the session),
-5. calls `titolare3/titolare_exe.php?azione=GENERA_TOKEN`, which returns `barcode-url|123456`.
+3. submits a 6-digit authenticator (TOTP) code generated from the member's secret key,
+4. follows the redirect back to 360 Welfare, which creates a session,
+5. calls `titolare3/titolare_exe.php?azione=GENERA_TOKEN`, which returns the token.
 
-Members are logged in in parallel. Logins are stored in `data/mealbot.db`,
-encrypted with `MASTER_KEY`.
+Members are logged in in parallel, with a fresh login every time (no long-lived
+sessions). Logins are stored in a local SQLite file, encrypted with a key that
+only you hold.
 
-## Setup
+## Requirements
+
+- Python 3.11 or newer
+- A Telegram account, to create the bot with @BotFather
+- For each member: a Polimi account with two-factor authentication, and its
+  authenticator **secret key** (see below)
+- Somewhere to run it. Your own computer works for testing; for always-on use
+  see [DEPLOY.md](DEPLOY.md) (free Oracle Cloud server)
+
+## Quick start
 
 ### 1. Install
 
 ```bash
-git clone git@github.com:aerengns/meal-bot.git
+git clone https://github.com/aerengns/meal-bot.git
 cd meal-bot
 python3 -m venv .venv
 source .venv/bin/activate
@@ -31,61 +56,118 @@ pip install -r requirements.txt
 
 ### 2. Get your authenticator secret key
 
-The bot needs the secret behind your 2FA QR code, not a 6-digit code.
+The bot needs the secret key behind your 2FA QR code, not a 6-digit code. It
+accepts the key as base32 text (e.g. `JBSW Y3DP EHPK 3PXP`) or as an
+`otpauth://` link.
 
-- **Google Authenticator:** menu → *Transfer accounts* → *Export accounts*. Read
-  the QR code with any QR reader to get an `otpauth-migration://...` link, then:
+- **Google Authenticator:** menu → *Transfer accounts* → *Export accounts*. Scan
+  the QR code it shows with any QR reader to get an `otpauth-migration://...`
+  link, then run:
   ```bash
   python tools/decode_google_export.py 'otpauth-migration://offline?data=...'
   ```
-- **Microsoft Authenticator** can't export secrets. Set up the Polimi 2FA again,
-  choose the option to enter the key manually, save that key, and add it to
-  your authenticator app as well so your phone keeps working.
+- **Microsoft Authenticator** and most others can't export keys. Set up the
+  Polimi two-factor authentication again, choose the option to enter the key
+  manually, and save that key. Add it to your authenticator app as well so your
+  phone keeps working.
+
+Treat the secret key like a password: anyone who has it can generate your codes.
 
 ### 3. Test your login without Telegram
 
 ```bash
-python -m mealbot.cli --debug
+python -m mealbot.cli
 ```
 
-It asks for your Codice Persona, password and secret key, then prints a meal
-token. `--debug` saves every login page to `data/debug/` so a failure can be
-diagnosed. Those files contain personal data: delete them afterwards.
+It asks for your Codice Persona, password and secret key, and prints a meal
+token if everything works. Nothing is saved.
 
-### 4. Create the Telegram bot
+### 4. Create and configure the bot
 
-1. In Telegram, talk to **@BotFather** → `/newbot` → copy the token.
-2. `cp .env.example .env` and fill in:
-   - `BOT_TOKEN` – the BotFather token
-   - `MASTER_KEY` – output of `python -m mealbot.genkey`
-3. Start the bot: `python -m mealbot`
-4. Each friend DMs the bot `/whoami`. Put all their user IDs in
-   `ALLOWED_USER_IDS` (comma-separated) and restart the bot.
-5. Each friend DMs the bot `/register` (name → Codice Persona → password →
-   secret key). The bot deletes the password and secret messages and runs a
-   test login.
-6. Add the bot to your group chat and send `/token`.
+1. In Telegram, open **@BotFather**, send `/newbot` and copy the token it gives you.
+2. Create your settings file and an encryption key:
+   ```bash
+   cp .env.example .env
+   python -m mealbot.genkey
+   ```
+3. Edit `.env`: set `BOT_TOKEN` to the BotFather token and `MASTER_KEY` to the
+   key `genkey` printed.
+4. Start the bot:
+   ```bash
+   python -m mealbot
+   ```
+5. Each person who should use the bot opens it in Telegram and sends `/whoami`.
+   Put their user IDs in `ALLOWED_USER_IDS` in `.env` (comma-separated), then
+   restart the bot.
+6. Each member sends `/register` to the bot **in a private chat** and answers
+   four questions: display name, Codice Persona, password, secret key. The bot
+   deletes the password and key messages and runs a test login.
+7. Add the bot to your group chat and send `/token`.
+
+The bot sets its own command menu and description in Telegram when it starts,
+so there's nothing else to configure in BotFather.
+
+## Configuration
+
+All settings live in `.env` (see [.env.example](.env.example)).
+
+| Variable | Required | Description |
+| --- | --- | --- |
+| `BOT_TOKEN` | yes | Bot token from @BotFather |
+| `MASTER_KEY` | yes | Encryption key for saved logins, from `python -m mealbot.genkey`. If it's lost or changed, everyone has to `/register` again. |
+| `ALLOWED_USER_IDS` | yes | Comma-separated Telegram user IDs allowed to use the bot. Empty means nobody can. |
+| `TOKEN_MESSAGE_TTL` | no | Delete `/token` replies after this many seconds. `0` (default) keeps them. |
+| `DEBUG` | no | `1` saves every login page to `data/debug/` for troubleshooting. These files contain personal data. |
+| `DB_PATH` | no | Database location. Default: `data/mealbot.db` |
 
 ## Commands
 
 | Command | Where | What |
 | --- | --- | --- |
-| `/token` | group or DM | everyone's meal token |
-| `/token name` | group or DM | one member's token (name prefix) |
+| `/token` | group or private | everyone's meal token |
+| `/token name` | group or private | one member's token (matches the start of the name) |
 | `/members` | anywhere | who is registered |
-| `/register` | DM only | save or update your login |
-| `/unregister` | anywhere | delete your login |
-| `/whoami` | anywhere | your user ID and the chat ID |
+| `/register` | private only | save or update your login |
+| `/unregister` | anywhere | delete your saved login |
+| `/whoami` | anywhere | your Telegram user ID and the chat ID |
+| `/help` | anywhere | how to use the bot |
+| `/cancel` | private | stop a registration in progress |
 
-## Security notes
+## Security
 
-- `data/mealbot.db` + `MASTER_KEY` = everyone's full Polimi login. Keep `.env`
-  and `data/` private and never commit them (they're in `.gitignore`).
-- Only IDs in `ALLOWED_USER_IDS` can use the bot.
-- Set `TOKEN_MESSAGE_TTL` (seconds) to auto-delete token messages from the chat.
-- If the login stops working, run `python -m mealbot.cli --debug` and look at
-  the saved pages: Polimi may have changed its login form.
+Running this bot means holding other people's full Polimi logins, so set it up
+only for people who trust you, and keep it locked down.
+
+- **What's stored:** each member's Codice Persona, password and authenticator
+  secret, encrypted with `MASTER_KEY` (Fernet: AES-128 + HMAC) in
+  `data/mealbot.db`. The database and key together give full access to those
+  accounts. Keep `.env` and `data/` private; both are in `.gitignore`.
+- **Who can use it:** only Telegram user IDs in `ALLOWED_USER_IDS`. Everyone
+  else gets a refusal and the bot does no logins for them.
+- **During registration:** the bot deletes the messages containing the password
+  and secret key. An unfinished registration is discarded after 5 minutes.
+- **Network:** the bot only makes outgoing connections (Telegram, Polimi, 360
+  Welfare). It doesn't need any open ports or a domain.
+- **Tokens in chat:** set `TOKEN_MESSAGE_TTL` to remove token messages after a while.
+
+## Troubleshooting
+
+- **"Polimi rejected the Codice Persona or password"**: check them by logging in
+  on the website.
+- **"Polimi rejected the authenticator code"**: the secret key is wrong, or the
+  server's clock is off. Compare a code from `python -m mealbot.cli` with your
+  authenticator app.
+- **"Unexpected page during login"**: Polimi or 360 Welfare probably changed
+  their pages. Run `python -m mealbot.cli --debug`, look at the pages saved in
+  `data/debug/` (delete them afterwards), and open an issue describing what
+  changed, without attaching the files.
+- **Two copies running:** Telegram only allows one running copy per bot token.
+  Stop the other one.
 
 ## Deploying
 
-See [DEPLOY.md](DEPLOY.md) for running it on a free Oracle Cloud server.
+See [DEPLOY.md](DEPLOY.md) to run it 24/7 on a free Oracle Cloud server.
+
+## License
+
+[MIT](LICENSE)
