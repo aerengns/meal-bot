@@ -22,7 +22,8 @@ encrypted with `MASTER_KEY`.
 ### 1. Install
 
 ```bash
-cd ~/Desktop/meal-bot
+git clone git@github.com:aerengns/meal-bot.git
+cd meal-bot
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
